@@ -1,0 +1,701 @@
+<!DOCTYPE html>
+<html lang="it" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>DocuQuiz AI v4.3 — Quiz, Immagini & Definizioni con Gemini</title>
+
+  <!-- iOS / PWA Meta Tags -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="DocuQuiz AI" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta id="meta-theme-color" name="theme-color" content="#090d1a" />
+  <meta name="description" content="Carica documenti fino a 200 MB (testo e immagini), dividili in macro-argomenti completi, genera quiz IA e cerca definizioni con Gemini." />
+
+  <!-- Apply saved theme immediately to prevent flicker -->
+  <script>
+    (function() {
+      try {
+        var savedTheme = localStorage.getItem('docuquiz_theme') || 'dark';
+        var bgHex = savedTheme === 'light' ? '#f1f5f9' : '#090d1a';
+        document.documentElement.setAttribute('data-theme', savedTheme);
+        document.documentElement.style.backgroundColor = bgHex;
+        var meta = document.getElementById('meta-theme-color');
+        if (meta) meta.setAttribute('content', bgHex);
+      } catch (e) {}
+    })();
+  </script>
+
+  <!-- Dynamic Icons & Manifest placeholders (populated on boot from official SVG logo) -->
+  <link id="favicon-link" rel="icon" type="image/png" href="" />
+  <link id="apple-touch-icon-link" rel="apple-touch-icon" sizes="180x180" href="" />
+  <link id="manifest-link" rel="manifest" href="" />
+
+  <!-- Libraries for PDF and DOCX parsing in-browser -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js" defer></script>
+
+
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <!-- Splash Screen -->
+  <div id="splash-screen" aria-hidden="true">
+    <div id="splash-logo-slot" class="splash-logo"></div>
+    <div class="splash-title">
+      DocuQuiz AI <span class="version-badge">v4.3</span>
+    </div>
+    <div class="splash-sub">Testo, Immagini &amp; Quiz intelligenti con Gemini</div>
+  </div>
+
+  <!-- Header: Menu + DocuQuiz AI + Search Bar sullo stesso piano -->
+  <header>
+    <div class="header-inner">
+      <div class="header-left">
+        <button id="menu-toggle-btn" class="menu-trigger" type="button" aria-label="Apri menu" aria-expanded="false" onclick="toggleLeftMenu()">
+          <span></span><span></span><span></span>
+        </button>
+        <div class="brand" onclick="navigateTo('home')" title="Torna alla Home">
+          <div id="header-logo-slot" class="brand-icon"></div>
+          <div class="brand-text">
+            <div class="brand-name-row">
+              <span>DocuQuiz AI</span>
+              <span class="version-badge header-ver">v4.3</span>
+            </div>
+            <span class="brand-sub">Documenti 200 MB • Visione • Quiz</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Barra di Ricerca nello stesso piano di DocuQuiz AI -->
+      <div class="header-search-wrap" aria-label="Ricerca argomenti e definizioni Gemini">
+        <form id="def-form" class="header-search-form" onsubmit="handleDefinitionSearch(event)">
+          <div class="header-search-input-box">
+            <span class="header-search-icon">🔎</span>
+            <input id="def-input" type="text" placeholder="Cerca definizioni o argomenti..." autocomplete="off"
+              onfocus="openSearchTray()" oninput="updateLiveTopicMatches()" />
+          </div>
+          <button id="def-submit-btn" class="btn btn-primary header-search-btn" type="submit">Cerca</button>
+        </form>
+      </div>
+    </div>
+
+    <!-- Tray opzioni ricerca (contesto documento, cronologia, argomenti live) -->
+    <div id="search-meta-tray" class="search-meta-tray">
+      <div class="search-options">
+        <label class="toggle-label">
+          <input id="def-use-doc" type="checkbox" checked />
+          <span>Usa contesto documento</span>
+        </label>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div id="def-history" class="chip-row"></div>
+          <button type="button" class="btn btn-sm" onclick="closeSearchTray()" style="padding:3px 9px;font-size:0.74rem;">✕</button>
+        </div>
+      </div>
+      <div id="live-topic-matches" class="live-topic-matches"></div>
+      <div id="def-banner" class="banner warn" style="margin-top:0;"></div>
+    </div>
+  </header>
+
+  <!-- Left Dropdown Menu Overlay & Panel -->
+  <div id="menu-overlay" onclick="closeLeftMenu()"></div>
+  <aside id="left-dropdown-menu" aria-label="Menu di navigazione">
+    <div class="menu-section-label">Navigazione</div>
+
+    <button id="mnav-home" class="menu-item active" type="button" onclick="navigateTo('home')">
+      <span class="menu-item-left"><span>🏠</span><span>Home</span></span>
+    </button>
+
+    <div id="menu-group-docs" class="menu-group expanded">
+      <button id="mnav-doc" class="menu-item" type="button" onclick="toggleMenuGroupDocs(event)">
+        <span class="menu-item-left"><span>📄</span><span>Documenti</span></span>
+        <span class="menu-chevron">▶</span>
+      </button>
+      <div class="menu-submenu">
+        <button id="mnav-doc-upload" class="menu-subitem" type="button" onclick="navigateTo('doc')">
+          <span>📤 Carica / Gestisci</span>
+        </button>
+        <button id="mnav-topics" class="menu-subitem locked" type="button" onclick="navigateToDocSub('topics')">
+          <span>🗂️ Argomenti</span>
+          <span id="menu-topics-badge" class="menu-pill">🔒</span>
+        </button>
+        <button id="mnav-quiz" class="menu-subitem locked" type="button" onclick="navigateToDocSub('quiz')">
+          <span>🧠 Quiz IA</span>
+          <span id="menu-quiz-badge" class="menu-pill">🔒</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="menu-divider"></div>
+    <div class="menu-section-label">Preferenze</div>
+
+    <div id="menu-group-settings" class="menu-group">
+      <button id="mnav-settings" class="menu-item" type="button" onclick="toggleMenuGroupSettings(event)">
+        <span class="menu-item-left"><span>⚙️</span><span>Impostazioni</span></span>
+        <span class="menu-chevron">▶</span>
+      </button>
+      <div class="menu-submenu">
+        <button class="menu-subitem" type="button" onclick="closeLeftMenu(); navigateTo('settings');">
+          <span>🔑 API Key &amp; Visione</span>
+        </button>
+        <button class="menu-subitem" type="button" onclick="closeLeftMenu(); openAppModal('logo');">
+          <span>🎨 Tema &amp; Logo iPhone</span>
+        </button>
+        <button class="menu-subitem" type="button" onclick="closeLeftMenu(); openAppModal('update');">
+          <span>🔄 Aggiorna App</span>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <main>
+    <!-- Global Definition Result (disponibile da qualunque pagina quando si cerca dall'header) -->
+    <div id="def-result" class="def-result">
+      <div class="def-term-header">
+        <div id="def-res-term" class="def-term"></div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <span id="def-res-badge" class="version-badge">Gemini</span>
+          <button class="btn btn-sm" type="button" onclick="closeDefResult()">Chiudi</button>
+        </div>
+      </div>
+      <div class="def-grid">
+        <div class="def-box">
+          <h4>Definizione principale</h4>
+          <p id="def-res-main"></p>
+        </div>
+        <div class="def-box">
+          <h4>Spiegazione approfondita</h4>
+          <p id="def-res-deep"></p>
+        </div>
+        <div class="def-box">
+          <h4>Esempio d'uso</h4>
+          <p id="def-res-example"></p>
+        </div>
+      </div>
+      <div style="margin-top:12px;">
+        <div style="font-size:0.74rem;color:var(--text-muted);margin-bottom:6px;text-transform:uppercase;letter-spacing:0.05em;">Termini correlati (clicca per cercare)</div>
+        <div id="def-res-related" class="chip-row"></div>
+      </div>
+    </div>
+
+    <!-- =====================================================================
+         VIEW 1: HOME ("Pronto allo studio" nella Home, senza le 2 sezioni rimosse)
+         ===================================================================== -->
+    <section id="view-home" class="view-section active">
+      <div class="card home-welcome">
+        <div>
+          <div class="home-welcome-top">
+            <div style="font-size:0.76rem;font-weight:800;text-transform:uppercase;letter-spacing:0.07em;color:var(--accent);">Spazio di Studio AI</div>
+            <button id="home-ready-badge" type="button" class="api-pill missing" onclick="navigateTo('settings')" title="Gestisci chiave API Gemini">
+              <span class="dot"></span>
+              <span id="home-ready-text">API Key mancante</span>
+            </button>
+          </div>
+          <h1>Studia dai tuoi documenti con Gemini</h1>
+          <p class="card-subtitle" style="margin-top:8px;">
+            Carica PDF, Word, appunti o immagini fino a <strong>200 MB</strong>. DocuQuiz AI legge sia il testo che i grafici, divide il file in macro-argomenti completi e genera quiz mirati.
+          </p>
+        </div>
+
+        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+          <button class="btn btn-primary" type="button" onclick="navigateTo('doc')">📄 Vai a Documenti</button>
+          <button class="btn" type="button" onclick="loadDemoAndOpenDoc()">✨ Carica Demo</button>
+          <button class="btn" type="button" onclick="openAppModal('update')">📱 App &amp; iPhone</button>
+        </div>
+      </div>
+
+      <!-- Active Document Shortcut Banner on Home (shown only when a doc is loaded) -->
+      <div id="home-active-doc-card" class="card" style="display:none;border-color:var(--border-strong);">
+        <div class="card-header" style="margin-bottom:0;">
+          <div>
+            <h2 class="card-title">📚 Documento Attivo: <span id="home-doc-name"></span></h2>
+            <p id="home-doc-meta" class="card-subtitle"></p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-sm btn-primary" type="button" onclick="navigateTo('topics')">🗂️ Apri Argomenti</button>
+            <button class="btn btn-sm btn-accent" type="button" onclick="navigateTo('quiz')">🧠 Avvia Quiz IA</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         VIEW 2: DOCUMENTI (Upload, Paste, Vision Toggle, Stats)
+         ===================================================================== -->
+    <section id="view-doc" class="view-section">
+      <div class="breadcrumb">
+        <button type="button" onclick="navigateTo('home')">Home</button>
+        <span>/</span>
+        <span>Documenti</span>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">📤 Carica Documento o Immagine (fino a 200 MB)</h2>
+            <p class="card-subtitle">PDF, DOCX, TXT, MD, CSV • Immagini PNG, JPG, WEBP • Lettura in streaming anti-crash</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-sm" type="button" onclick="openPasteModal()">📝 Incolla Testo</button>
+            <button class="btn btn-sm" type="button" onclick="loadDemoDocument()">✨ Carica Demo</button>
+          </div>
+        </div>
+
+        <input id="file-input" type="file" accept=".pdf,.docx,.txt,.md,.csv,.png,.jpg,.jpeg,.webp,application/pdf,text/plain,text/markdown,text/csv,image/png,image/jpeg,image/webp,application/vnd.openxmlformats-officedocument.wordprocessingml.document" style="display:none" />
+        <div id="dropzone" class="dropzone" onclick="triggerFilePicker(event)">
+          <div class="dropzone-icon">📁</div>
+          <h3>Trascina qui un documento o una foto oppure tocca per scegliere</h3>
+          <p>PDF, DOCX, TXT, MD, CSV, PNG, JPG, WEBP • Max 200 MB • Lettura testo e immagini con Gemini Vision</p>
+        </div>
+
+        <div style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:var(--bg-surface);border:1px solid var(--border);border-radius:11px;padding:10px 13px;">
+          <label class="toggle-label" style="color:var(--text);font-weight:600;">
+            <input id="doc-vision-toggle" type="checkbox" checked onchange="syncVisionToggle(this.checked)" />
+            <span>🖼️ Leggi anche immagini, grafici, schemi e pagine scansionate (Gemini Vision)</span>
+          </label>
+          <span style="font-size:0.75rem;color:var(--text-muted);">Max <strong id="doc-vision-limit-badge">12</strong> pagine/immagini per sicurezza RAM</span>
+        </div>
+
+        <div id="doc-progress-wrap" class="progress-wrap">
+          <div class="progress-meta">
+            <span id="doc-progress-label">Lettura file...</span>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span id="doc-progress-pct">0%</span>
+              <button id="cancel-doc-btn" class="btn btn-sm btn-danger" type="button" onclick="cancelDocumentProcessing()" style="padding:3px 9px;font-size:0.74rem;">⏹️ Annulla</button>
+            </div>
+          </div>
+          <div class="progress-track">
+            <div id="doc-progress-fill" class="progress-fill"></div>
+          </div>
+        </div>
+
+        <div id="doc-banner" class="banner warn"></div>
+
+        <div id="doc-stats-section" style="display:none;">
+          <div class="stats-grid">
+            <div class="stat-box">
+              <div class="stat-label">File</div>
+              <div id="stat-filename" class="stat-val">—</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Dimensione</div>
+              <div id="stat-size" class="stat-val">—</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Parole estratte</div>
+              <div id="stat-words" class="stat-val">—</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Immagini lette</div>
+              <div id="stat-images" class="stat-val">0</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Macro-Argomenti</div>
+              <div id="stat-topics" class="stat-val">—</div>
+            </div>
+          </div>
+
+          <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap;">
+            <button class="btn btn-primary" type="button" onclick="navigateTo('topics')">🗂️ Vai ad Argomenti</button>
+            <button class="btn btn-accent" type="button" onclick="navigateTo('quiz')">🧠 Vai a Quiz IA</button>
+            <button class="btn" type="button" onclick="openReaderModal('Documento Completo: ' + state.doc.name, state.doc.text)">👁️ Leggi Testo Estratto</button>
+            <button class="btn btn-danger" type="button" onclick="resetDocument()">🗑️ Rimuovi File</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         VIEW 3: ARGOMENTI (Subcategory of Documenti)
+         ===================================================================== -->
+    <section id="view-topics" class="view-section">
+      <div class="breadcrumb">
+        <button type="button" onclick="navigateTo('home')">Home</button>
+        <span>/</span>
+        <button type="button" onclick="navigateTo('doc')">Documenti</button>
+        <span>/</span>
+        <span>Argomenti</span>
+      </div>
+
+      <div class="card">
+        <div class="topics-toolbar">
+          <div>
+            <h2 class="card-title">🗂️ Documenti per Macro-Argomento</h2>
+            <p class="card-subtitle">Titoli descrittivi reali e tagli solo a concetto concluso (include anche le descrizioni delle immagini lette).</p>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <select id="reanalyze-count" style="width:auto;padding:7px 10px;font-size:0.82rem;">
+              <option value="auto">Argomenti: Auto</option>
+              <option value="3">Circa 3 argomenti</option>
+              <option value="5">Circa 5 argomenti</option>
+              <option value="8">Circa 8 argomenti</option>
+              <option value="12">Circa 12 argomenti</option>
+            </select>
+            <button id="reanalyze-btn" class="btn btn-sm btn-primary" type="button" onclick="reanalyzeTopics()" disabled>🔄 Rianalizza</button>
+          </div>
+        </div>
+
+        <div id="topics-empty" style="text-align:center;padding:34px 12px;color:var(--text-muted);">
+          <div style="font-size:2rem;margin-bottom:8px;">📚</div>
+          Carica prima un documento in <strong>Documenti</strong> per generare i macro-argomenti.
+          <div style="margin-top:12px;">
+            <button class="btn btn-sm btn-primary" type="button" onclick="navigateTo('doc')">Vai a Documenti</button>
+          </div>
+        </div>
+
+        <div id="topics-grid" class="topics-grid"></div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         VIEW 4: QUIZ IA (Subcategory of Documenti)
+         ===================================================================== -->
+    <section id="view-quiz" class="view-section">
+      <div class="breadcrumb">
+        <button type="button" onclick="navigateTo('home')">Home</button>
+        <span>/</span>
+        <button type="button" onclick="navigateTo('doc')">Documenti</button>
+        <span>/</span>
+        <span>Quiz IA</span>
+      </div>
+
+      <!-- Quiz Setup Card -->
+      <div id="quiz-setup-card" class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">🧠 Generatore di Quiz IA</h2>
+            <p class="card-subtitle">Lotti automatici da 10 domande con rimozione duplicati • Include testo e immagini analizzate • Anche Offline</p>
+          </div>
+        </div>
+
+        <div class="quiz-config-grid">
+          <div class="field">
+            <label for="quiz-scope">Ambito del Quiz</label>
+            <select id="quiz-scope">
+              <option value="all">Tutto il documento</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label>Numero di Domande</label>
+            <div class="pill-group" id="quiz-count-pills">
+              <button type="button" class="pill-btn active" data-count="10" onclick="selectQuizCount(10)">10</button>
+              <button type="button" class="pill-btn" data-count="20" onclick="selectQuizCount(20)">20</button>
+              <button type="button" class="pill-btn" data-count="50" onclick="selectQuizCount(50)">50</button>
+              <button type="button" class="pill-btn" data-count="custom" onclick="selectQuizCount('custom')">Personalizza</button>
+            </div>
+            <div id="custom-count-wrap" style="display:none;margin-top:8px;">
+              <input id="quiz-custom-count" type="number" min="1" max="100" value="15" placeholder="Da 1 a 100 domande" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label>Difficoltà</label>
+            <div class="pill-group" id="quiz-diff-pills">
+              <button type="button" class="pill-btn" data-diff="Facile" onclick="selectQuizDiff('Facile')">Facile</button>
+              <button type="button" class="pill-btn active" data-diff="Medio" onclick="selectQuizDiff('Medio')">Medio</button>
+              <button type="button" class="pill-btn" data-diff="Difficile" onclick="selectQuizDiff('Difficile')">Difficile</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="quiz-focus">Focus opzionale (sotto-tema)</label>
+            <input id="quiz-focus" type="text" placeholder="Es. date, grafici, formule, definizioni..." />
+          </div>
+        </div>
+
+        <div style="margin-top:18px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+          <button id="start-quiz-btn" class="btn btn-primary" type="button" onclick="startQuizGeneration(false)">🚀 Avvia Quiz con Gemini</button>
+          <button id="start-offline-quiz-btn" class="btn" type="button" onclick="startQuizGeneration(true)">⚡ Genera Quiz Locale (Offline)</button>
+          <button id="cancel-quiz-gen-btn" class="btn btn-danger" type="button" style="display:none;" onclick="cancelQuizGeneration()">⏹️ Annulla</button>
+        </div>
+
+        <div id="quiz-progress-wrap" class="progress-wrap">
+          <div class="progress-meta">
+            <span id="quiz-progress-label">Generazione quiz...</span>
+            <span id="quiz-progress-pct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="quiz-progress-fill" class="progress-fill"></div>
+          </div>
+        </div>
+
+        <div id="quiz-banner" class="banner warn"></div>
+      </div>
+
+      <!-- Active Quiz Runner -->
+      <div id="quiz-runner-card" class="card" style="display:none;">
+        <div class="card-header">
+          <div>
+            <h2 id="quiz-run-title" class="card-title">Quiz in corso</h2>
+            <p id="quiz-run-sub" class="card-subtitle"></p>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button class="btn btn-sm" type="button" onclick="finishQuizEarly()">📊 Termina</button>
+            <button class="btn btn-sm btn-danger" type="button" onclick="exitQuiz()">✕ Esci</button>
+          </div>
+        </div>
+
+        <div id="quiz-q-nav" class="q-nav"></div>
+
+        <div class="question-card">
+          <div class="q-meta">
+            <span id="q-counter">Domanda 1 di 10</span>
+            <span id="q-topic-tag" class="q-topic-tag">Argomento</span>
+          </div>
+          <h3 id="q-text" class="q-text"></h3>
+          <div id="q-options" class="options-list"></div>
+          <div id="q-explanation" class="q-explanation"></div>
+        </div>
+
+        <div class="q-footer">
+          <button id="q-prev-btn" class="btn" type="button" onclick="goToQuestion(state.quiz.currentIndex - 1)">← Precedente</button>
+          <div id="q-live-score" style="font-size:0.86rem;color:var(--text-muted);font-weight:700;"></div>
+          <button id="q-next-btn" class="btn btn-primary" type="button" onclick="nextOrFinishQuestion()">Successiva →</button>
+        </div>
+      </div>
+
+      <!-- Quiz Summary Card -->
+      <div id="quiz-summary-card" class="card" style="display:none;">
+        <div class="score-hero">
+          <div id="summary-pct" class="score-big">0%</div>
+          <div id="summary-fraction" style="font-size:1.05rem;font-weight:700;margin-top:4px;"></div>
+          <div id="summary-msg" style="color:var(--text-muted);font-size:0.9rem;margin-top:4px;"></div>
+        </div>
+
+        <h3 style="margin:0 0 8px;font-size:0.96rem;">Riepilogo per Argomento</h3>
+        <div id="summary-breakdown" class="breakdown-list"></div>
+
+        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+          <button id="retry-wrong-btn" class="btn btn-primary" type="button" onclick="retryWrongQuestions()">🔁 Ripeti solo le sbagliate</button>
+          <button class="btn" type="button" onclick="reviewAnswers()">👁️ Rivedi Risposte</button>
+          <button class="btn btn-accent" type="button" onclick="exitQuiz()">✨ Nuovo Quiz</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         VIEW 5: IMPOSTAZIONI (API Key, Vision Settings, Theme & App Center)
+         ===================================================================== -->
+    <section id="view-settings" class="view-section">
+      <div class="breadcrumb">
+        <button type="button" onclick="navigateTo('home')">Home</button>
+        <span>/</span>
+        <span>Impostazioni</span>
+      </div>
+
+      <!-- API Key Settings Card -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">🔑 Chiave API Gemini</h2>
+            <p class="card-subtitle">Salvata esclusivamente nella memoria locale privata del tuo dispositivo (<code>localStorage</code>).</p>
+          </div>
+        </div>
+
+        <div class="field" style="margin-bottom:12px;">
+          <label for="api-key-input">Gemini API Key</label>
+          <div style="display:flex;gap:8px;">
+            <input id="api-key-input" type="password" placeholder="Incolla qui la tua chiave (AIza...)" autocomplete="off" />
+            <button class="btn btn-sm" type="button" onclick="toggleApiKeyVis()" title="Mostra/Nascondi">👁️</button>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <button id="test-save-api-btn" class="btn btn-primary" type="button" onclick="testAndSaveApiKey()">✅ Testa e Salva</button>
+          <button class="btn btn-danger" type="button" onclick="clearApiKey()">🗑️ Rimuovi Chiave</button>
+        </div>
+
+        <div id="api-test-status" class="banner info"></div>
+
+        <div style="margin-top:14px;background:var(--bg-surface);border:1px solid var(--border);border-radius:12px;padding:13px;">
+          <div style="font-weight:700;font-size:0.88rem;margin-bottom:6px;">Come ottenere una chiave API gratuita:</div>
+          <ol class="step-list" style="margin:0;">
+            <li>Apri <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--accent);">Google AI Studio (aistudio.google.com/apikey)</a> con il tuo account Google.</li>
+            <li>Clicca su <strong>Create API key</strong> e copia la stringa che inizia con <code>AIza...</code>.</li>
+            <li>Incollala qui sopra e premi <strong>Testa e Salva</strong>.</li>
+          </ol>
+          <div style="font-size:0.78rem;color:var(--text-muted);margin-top:8px;">
+            Fallback automatico modelli: <code>gemini-2.5-flash</code> → <code>gemini-2.0-flash</code> → <code>gemini-2.5-flash-preview-09-2025</code> → <code>gemini-3-flash-preview</code>.
+          </div>
+        </div>
+      </div>
+
+      <!-- Vision / Image Reading Settings -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">🖼️ Lettura Immagini &amp; Grafici (Gemini Vision)</h2>
+            <p class="card-subtitle">Ottimizzata per iPhone e Safari: elabora 1 pagina/immagine alla volta per evitare riavvii di memoria.</p>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:14px;">
+          <label class="toggle-label" style="color:var(--text);font-weight:650;font-size:0.9rem;">
+            <input id="settings-vision-toggle" type="checkbox" checked onchange="syncVisionToggle(this.checked)" />
+            <span>Attiva lettura automatica delle immagini nei documenti</span>
+          </label>
+
+          <div class="field" style="max-width:340px;">
+            <label for="vision-max-select">Limite immagini per documento: <strong id="vision-limit-label">12</strong></label>
+            <select id="vision-max-select" onchange="updateVisionMax(this.value)">
+              <option value="5">5 immagini (ultra-veloce / massima stabilità iPhone)</option>
+              <option value="12" selected>12 immagini (bilanciato consigliato)</option>
+              <option value="20">20 immagini (documenti illustrati)</option>
+              <option value="35">35 immagini (solo dispositivi con molta RAM)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- Appearance & App Center Quick Card -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">🎨 Aspetto &amp; Centro App iPhone</h2>
+            <p class="card-subtitle">Scegli tra modalità scura e chiara (disponibile anche in Centro App &amp; iPhone → Logo &amp; Home).</p>
+          </div>
+        </div>
+
+        <div class="theme-selector" style="max-width:420px;">
+          <button type="button" class="theme-card-btn theme-btn-dark" onclick="setTheme('dark')">🌙 Dark Mode</button>
+          <button type="button" class="theme-card-btn theme-btn-light" onclick="setTheme('light')">☀️ Light Mode</button>
+        </div>
+
+        <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-sm" type="button" onclick="openAppModal('update')">🔄 Aggiorna App</button>
+          <button class="btn btn-sm" type="button" onclick="openAppModal('logo')">🎨 Logo &amp; Home</button>
+          <button class="btn btn-sm" type="button" onclick="openAppModal('shell')">🧩 Guscio Auto</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- MODAL: App & iPhone Center (3 Tabs) -->
+  <div id="app-modal" class="modal-backdrop" onclick="backdropClose(event, 'app-modal')">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 class="modal-title">📱 Centro App &amp; iPhone</h3>
+        <button class="close-btn" type="button" onclick="closeModal('app-modal')">✕</button>
+      </div>
+
+      <div class="modal-tabs">
+        <button class="modal-tab active" data-mtab="update" onclick="switchAppModalTab('update')" type="button">🔄 Aggiorna App</button>
+        <button class="modal-tab" data-mtab="logo" onclick="switchAppModalTab('logo')" type="button">🎨 Logo &amp; Home</button>
+        <button class="modal-tab" data-mtab="shell" onclick="switchAppModalTab('shell')" type="button">🧩 Guscio Auto</button>
+      </div>
+
+      <!-- Tab 1: Aggiorna App -->
+      <div id="mtab-update" class="modal-pane active">
+        <div style="background:var(--bg-surface);border:1px solid var(--border);border-radius:13px;padding:15px;margin-bottom:14px;">
+          <div style="font-weight:800;font-size:1rem;">Versione installata: <span class="version-badge">v4.3</span></div>
+          <div style="font-size:0.83rem;color:var(--text-muted);margin-top:5px;">
+            Pulisce la cache del browser e scarica subito l'ultima versione dal tuo link GitHub Pages senza dover togliere l'icona dalla Home di iPhone.
+          </div>
+          <div style="margin-top:14px;">
+            <button class="btn btn-primary" type="button" onclick="forceAppUpdate()">🔄 Controlla e Aggiorna Ora</button>
+          </div>
+          <div style="font-size:0.78rem;color:var(--success-text);margin-top:10px;">
+            🔒 La tua API Key Gemini, il tema scelto e la cronologia ricerche restano al sicuro in <code>localStorage</code>.
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Logo & Home + LIGHT / DARK MODE -->
+      <div id="mtab-logo" class="modal-pane">
+        <div style="background:var(--bg-surface);border:1px solid var(--border);border-radius:13px;padding:14px;margin-bottom:14px;">
+          <div style="font-weight:800;font-size:0.95rem;color:var(--text-strong);">🎨 Aspetto dell'App (Tema)</div>
+          <div style="font-size:0.82rem;color:var(--text-muted);margin-top:3px;">
+            Scegli lo stile che preferisci per studiare: viene salvato automaticamente sul dispositivo.
+          </div>
+          <div class="theme-selector">
+            <button type="button" class="theme-card-btn theme-btn-dark" onclick="setTheme('dark')">🌙 Dark Mode</button>
+            <button type="button" class="theme-card-btn theme-btn-light" onclick="setTheme('light')">☀️ Light Mode</button>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;background:var(--bg-surface);border:1px solid var(--border);border-radius:13px;padding:15px;margin-bottom:14px;">
+          <img id="logo-preview-img" alt="Logo ufficiale DocuQuiz AI" style="width:88px;height:88px;border-radius:21px;box-shadow:0 10px 26px rgba(99,102,241,0.38);" />
+          <div style="flex:1;min-width:190px;">
+            <div style="font-weight:800;font-size:1rem;">Logo Ufficiale DocuQuiz AI</div>
+            <p style="font-size:0.82rem;color:var(--text-muted);margin:5px 0 10px;">
+              Icona iOS generata automaticamente in alta risoluzione (180×180, 192×192 e 512×512 PNG).
+            </p>
+            <button class="btn btn-sm btn-primary" type="button" onclick="downloadLogoPng()">⬇️ Scarica Logo PNG (512×512)</button>
+          </div>
+        </div>
+
+        <div style="font-weight:750;font-size:0.9rem;margin-bottom:6px;">Come aggiungerla alla Home di iPhone con il logo:</div>
+        <ol class="step-list">
+          <li>Apri il tuo link GitHub Pages in <strong>Safari</strong> su iPhone.</li>
+          <li>Tocca <strong>Condividi</strong> (quadrato con freccia verso l'alto) in basso.</li>
+          <li>Tocca <strong>Aggiungi alla schermata Home</strong> e conferma su <strong>Aggiungi</strong>.</li>
+        </ol>
+      </div>
+
+      <!-- Tab 3: Guscio Auto -->
+      <div id="mtab-shell" class="modal-pane">
+        <p style="font-size:0.85rem;color:var(--text-muted);margin-top:0;">
+          Incolla questo mini-codice <strong>una sola volta</strong> in Google Sites (<em>Inserisci → Incorpora → Incorpora codice</em>) se vuoi incorporare il tuo link GitHub Pages con aggiornamento automatico.
+        </p>
+
+        <div class="field" style="margin-bottom:10px;">
+          <label for="shell-url-input">Il tuo link GitHub Pages / Netlify</label>
+          <input id="shell-url-input" type="url" value="https://diego0393.github.io/quiz/" oninput="updateShellCode()" />
+        </div>
+
+        <div id="shell-code-box" class="code-box"></div>
+
+        <div style="margin-top:12px;">
+          <button class="btn btn-primary" type="button" onclick="copyShellCode()">📋 Copia Codice Guscio Auto</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Topic / Document Reader -->
+  <div id="reader-modal" class="modal-backdrop" onclick="backdropClose(event, 'reader-modal')">
+    <div class="modal" style="max-width:760px;">
+      <div class="modal-header">
+        <h3 id="reader-title" class="modal-title">Lettura</h3>
+        <button class="close-btn" type="button" onclick="closeModal('reader-modal')">✕</button>
+      </div>
+      <div id="reader-body" class="reader-text"></div>
+      <div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+        <button id="reader-dl-txt" class="btn btn-sm" type="button">⬇️ Scarica .txt</button>
+        <button id="reader-dl-md" class="btn btn-sm" type="button">⬇️ Scarica .md</button>
+        <button class="btn btn-sm btn-primary" type="button" onclick="closeModal('reader-modal')">Chiudi</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Paste Text -->
+  <div id="paste-modal" class="modal-backdrop" onclick="backdropClose(event, 'paste-modal')">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 class="modal-title">📝 Incolla Testo Manualmente</h3>
+        <button class="close-btn" type="button" onclick="closeModal('paste-modal')">✕</button>
+      </div>
+      <div class="field" style="margin-bottom:10px;">
+        <label for="paste-title">Titolo del documento</label>
+        <input id="paste-title" type="text" placeholder="Es. Appunti di Biologia - Capitolo 4" />
+      </div>
+      <div class="field" style="margin-bottom:14px;">
+        <label for="paste-content">Testo</label>
+        <textarea id="paste-content" rows="9" placeholder="Incolla qui i tuoi appunti o il testo del documento..."></textarea>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button class="btn" type="button" onclick="closeModal('paste-modal')">Annulla</button>
+        <button class="btn btn-primary" type="button" onclick="processPastedText()">Analizza Testo</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+
+
+  <script src="app.js"></script>
+</body>
+</html>
